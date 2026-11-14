@@ -18,6 +18,7 @@ import '../widgets/backend_login_dialog.dart';
 import 'focus_screen.dart';
 import '../utils/app_localizations.dart';
 import '../services/weather_service.dart';
+import '../services/ai_service.dart';
 import '../models/city.dart';
 import '../widgets/city_selector_dialog.dart';
 import '../services/backend_api_service.dart';
@@ -57,6 +58,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   final List<Task> _recentlyDeleted = []; // 最近删除的任务（回收站）
   int _unreadNotificationCount = 0;
   bool _isAICardDismissed = false; // AI 建议卡片是否已关闭
+  final _aiService = AIService(); // 生成个性化建议（AI 优先，本地规则兜底）
+  String? _aiSuggestionText; // AI 生成的个性化建议（异步返回后覆盖本地文案）
+  String? _aiSuggestionSig; // 任务签名：变化时才重新请求 AI
 
   // Cached futures for FutureBuilders (prevents rebuild from re-triggering)
   final Map<String, Future<List<TaskComment>>> _commentsFutureCache = {};
@@ -1449,6 +1453,20 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       }
     } else if (uncompletedTasks.isNotEmpty) {
       suggestion = l.aiSuggestionNext(uncompletedTasks.first.title);
+    }
+
+    // AI 生成个性化建议：本地文案先行，AI 返回后覆盖（任务列表变化才重新请求）
+    final aiSig =
+        '${uncompletedTasks.length}:${highPriorityTask?.id ?? ''}';
+    if (_aiSuggestionSig != aiSig) {
+      _aiSuggestionSig = aiSig;
+      _aiService.generateSuggestion(uncompletedTasks).then((aiText) {
+        if (!mounted || aiText == null || aiText.isEmpty) return;
+        setState(() => _aiSuggestionText = aiText);
+      });
+    }
+    if (_aiSuggestionText != null && _aiSuggestionText!.isNotEmpty) {
+      suggestion = _aiSuggestionText!;
     }
 
     return GestureDetector(

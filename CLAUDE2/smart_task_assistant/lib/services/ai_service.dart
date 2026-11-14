@@ -968,14 +968,65 @@ class AIService {
     );
   }
 
-  /// 生成智能建议
-  Future<String> generateSuggestion(List<Task> tasks) async {
-    if (!_config.enabled) {
-      return _generateLocalSuggestion(tasks);
-    }
+  /// 生成智能建议：已配置 AI 时走大模型生成个性化建议；
+  /// 未配置/失败/返回空 → 返回 null（调用方保留本地文案），不再有 TODO
+  Future<String?> generateSuggestion(List<Task> tasks) async {
+    if (!isAIModelAvailable()) return null;
 
-    // TODO: 使用 AI 生成建议
-    return _generateLocalSuggestion(tasks);
+    try {
+      final dio = Dio();
+      dio.options.connectTimeout = const Duration(seconds: 15);
+      dio.options.receiveTimeout = const Duration(seconds: 60);
+
+      // 任务摘要（最多 20 条，防超长）
+      final uncompleted = tasks.where((t) => !t.isCompleted).toList();
+      final shown = uncompleted.take(20).toList();
+      final buffer = StringBuffer();
+      for (var i = 0; i < shown.length; i++) {
+        final t = shown[i];
+        buffer.writeln(
+            '${i + 1}. ${t.title}（${_priorityToString(t.priority)}优先级'
+            '${t.isOverdue ? '，已逾期' : ''}'
+            '${t.dueTime != null ? '，截止 ${t.dueTime!.toString().substring(0, 16)}' : ''}）');
+      }
+
+      final response = await dio.post(
+        '${_config.baseUrl}/chat/completions',
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${_config.apiKey}',
+          },
+        ),
+        data: {
+          'model': _config.model,
+          'messages': [
+            {
+              'role': 'system',
+              'content': '你是任务管理助手。根据用户的任务列表，用中文给出一段简短的'
+                  '优先处理建议：一到两句、不超过 80 字，不要分点列表，不要寒暄。',
+            },
+            {
+              'role': 'user',
+              'content':
+                  '我的任务：\n${buffer.toString()}\n请给出现在最该优先处理什么的简短建议。',
+            },
+          ],
+          'temperature': 0.5,
+          'max_tokens': 200,
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final data = response.data;
+        final msg = data['choices']?[0]?['message'] as Map<String, dynamic>?;
+        final content = (msg?['content'] as String?)?.trim() ?? '';
+        if (content.isNotEmpty) return content;
+      }
+    } catch (e) {
+      debugPrint('AI 生成建议失败，回退本地规则: $e');
+    }
+    return null;
   }
 
   /// 转换优先级为字符串
@@ -1322,41 +1373,6 @@ class AIService {
     return providerName;
   }
 
-  /// 本地建议生成
-  String _generateLocalSuggestion(List<Task> tasks) {
-    final now = DateTime.now();
-    final overdueTasks = tasks.where((t) => t.isOverdue).toList();
-    final highPriorityTasks = tasks
-        .where((t) => !t.isCompleted && t.priority == TaskPriority.high)
-        .toList();
-    final todayTasks = tasks.where((t) {
-      if (t.dueTime == null) return false;
-      return t.dueTime!.year == now.year &&
-          t.dueTime!.month == now.month &&
-          t.dueTime!.day == now.day;
-    }).toList();
-
-    if (overdueTasks.isNotEmpty) {
-      return '您有 ${overdueTasks.length} 个逾期任务，建议优先处理「${overdueTasks.first.title}」。';
-    }
-
-    if (highPriorityTasks.isNotEmpty) {
-      return '建议优先处理「${highPriorityTasks.first.title}」，优先级较高需要尽快完成。';
-    }
-
-    if (todayTasks.isNotEmpty) {
-      final hour = now.hour;
-      if (hour < 12) {
-        return '上午精神状态较好，适合处理「${todayTasks.first.title}」等需要专注的任务。';
-      } else if (hour < 18) {
-        return '下午时间适合处理日常任务，当前有 ${todayTasks.length} 个今日任务待完成。';
-      } else {
-        return '今日还有 ${todayTasks.where((t) => !t.isCompleted).length} 个任务未完成，建议合理安排时间。';
-      }
-    }
-
-    return '暂无紧急任务，可以规划新的工作安排。';
-  }
 
   /// 测试本地LLM连接
   Future<bool> testLocalLLMConnection(String address, String model) async {
