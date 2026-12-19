@@ -661,6 +661,11 @@ class ReminderForegroundService : Service() {
         // 到达此方法时 effectiveForeground 必为 false（onHandleCheck 已跳过前台场景）
         // 由原生层全权处理：声音、语音（不弹全屏界面）
 
+        // 振动无需等待熄屏后的音频硬件恢复。
+        if (item.vibrationEnabled) {
+            audioHelper?.playVibration()
+        }
+
         val screenOn = isScreenOn()
         // 屏幕关闭时，亮屏唤醒音频硬件 + 等待系统恢复
         if (!screenOn) {
@@ -685,11 +690,6 @@ class ReminderForegroundService : Service() {
         val uiAlreadyShowing = isReminderShowing
         if (uiAlreadyShowing) {
             Log.d(TAG, "Reminder UI already showing; retrying voice without opening another UI")
-        }
-
-        // 振动：由 Vibrator 服务直接触发（Doze 模式可靠）
-        if (item.vibrationEnabled) {
-            audioHelper?.playVibration()
         }
 
         val hasVoiceContent = item.voiceEnabled &&
@@ -824,6 +824,7 @@ class ReminderForegroundService : Service() {
             val channelId = if (playSound && item.soundEnabled) "reminder_alarm_v3" else "reminder_silent_v2"
 
             val notification = NotificationCompat.Builder(this, channelId)
+                .setContentIntent(reminderOpenIntent(this, item.id.takeIf { item.type == "task" }))
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(item.title ?: "任务提醒")
                 .setContentText(item.body ?: "")
@@ -925,6 +926,7 @@ class ReminderForegroundService : Service() {
             .setAutoCancel(true)
             .setTimeoutAfter(60_000L)
             .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setContentIntent(reminderOpenIntent(this, item.id.takeIf { item.type == "task" }))
             .build()
 
         nm.notify(item.id.hashCode(), notification)
@@ -1032,6 +1034,7 @@ class ReminderForegroundService : Service() {
 
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentIntent(reminderOpenIntent(this))
             .setContentTitle("提醒服务运行中")
             .setContentText("正在监控任务和习惯提醒")
             .setSmallIcon(R.mipmap.ic_launcher)

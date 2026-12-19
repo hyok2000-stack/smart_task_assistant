@@ -13,6 +13,7 @@ import '../services/backend_api_service.dart';
 class TaskCard extends StatelessWidget {
   final Task task;
   final VoidCallback? onTap;
+  final VoidCallback? onEdit;
   final VoidCallback? onComplete;
   final VoidCallback? onDelete;
   final VoidCallback? onStart;
@@ -42,6 +43,7 @@ class TaskCard extends StatelessWidget {
     super.key,
     required this.task,
     this.onTap,
+    this.onEdit,
     this.onComplete,
     this.onDelete,
     this.onStart,
@@ -556,7 +558,7 @@ class TaskCard extends StatelessWidget {
                               ),
                               // 描述
                               if (task.content != null &&
-                                  task.content!.isNotEmpty) ...[
+                                  task.content!.isNotEmpty && task.content!.trim() != task.title.trim()) ...[
                                 const SizedBox(height: 4),
                                 Text(
                                   task.content!,
@@ -590,7 +592,7 @@ class TaskCard extends StatelessWidget {
                               if (value == 'delete') {
                                 onDelete?.call();
                               } else if (value == 'edit') {
-                                onTap?.call();
+                            (onEdit ?? onTap)?.call();
                               } else if (value == 'template') {
                                 onSaveAsTemplate?.call();
                               }

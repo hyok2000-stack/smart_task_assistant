@@ -2,6 +2,21 @@ const Object _sentinel = Object();
 
 /// 标签模型
 class Tag {
+  /// 解析任务时只引用已有标签，未知名称需用户手动创建。
+  static List<Tag> matchExisting(Iterable<String> names, Iterable<Tag> tags) {
+    final byName = <String, Tag>{};
+    for (final tag in [...getDefaultTags(), ...tags]) {
+      byName.putIfAbsent(tag.name.trim().toLowerCase(), () => tag);
+    }
+    return names
+        .map((name) => name.trim().toLowerCase())
+        .where((name) => name.isNotEmpty)
+        .toSet()
+        .map((name) => byName[name])
+        .whereType<Tag>()
+        .toList();
+  }
+
   final String id;
   String name;
   String color;  // 十六进制颜色值

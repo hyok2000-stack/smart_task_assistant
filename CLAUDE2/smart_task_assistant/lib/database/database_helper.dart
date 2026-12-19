@@ -767,16 +767,20 @@ class DatabaseHelper {
   /// 删除前把任务完整快照放入回收站（恢复时按 payload 回插 tasks）
   Future<void> moveToTrash(Task task) async {
     final db = await database;
-    await db.insert(
-      'task_trash',
-      {
-        'id': task.id,
-        'title': task.title,
-        'payload': jsonEncode(task.toJson()),
-        'deleted_at': DateTime.now().toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.transaction((txn) async {
+      await txn.insert(
+        'task_trash',
+        {
+          'id': task.id,
+          'title': task.title,
+          'payload': jsonEncode(task.toJson()),
+          'deleted_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      final count = await txn.delete('tasks', where: 'id = ?', whereArgs: [task.id]);
+      if (count != 1) throw StateError('任务不存在，已取消删除');
+    });
   }
 
   /// 回收站列表（自动清理 30 天前的快照），按删除时间倒序。
@@ -793,15 +797,17 @@ class DatabaseHelper {
   /// 注意：仅回插本地，后端同步由调用方（TaskProvider）负责。
   Future<Task?> restoreFromTrash(String trashId) async {
     final db = await database;
-    final rows = await db
-        .query('task_trash', where: 'id = ?', whereArgs: [trashId], limit: 1);
-    if (rows.isEmpty) return null;
-    final payload =
-        jsonDecode(rows.first['payload'] as String) as Map<String, dynamic>;
-    final task = Task.fromJson(payload);
-    await insertTask(task);
-    await db.delete('task_trash', where: 'id = ?', whereArgs: [trashId]);
-    return task;
+    return db.transaction((txn) async {
+      final rows = await txn
+          .query('task_trash', where: 'id = ?', whereArgs: [trashId], limit: 1);
+      if (rows.isEmpty) return null;
+      final payload =
+          jsonDecode(rows.first['payload'] as String) as Map<String, dynamic>;
+      final task = Task.fromJson(payload);
+      await txn.insert('tasks', task.toJson(), conflictAlgorithm: ConflictAlgorithm.abort);
+      await txn.delete('task_trash', where: 'id = ?', whereArgs: [trashId]);
+      return task;
+    });
   }
 
   /// 彻底删除回收站中的单条快照

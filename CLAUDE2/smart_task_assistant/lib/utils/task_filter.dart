@@ -66,14 +66,24 @@ class TaskFilter {
   }
 
   /// 按关键词搜索任务
-  static List<Task> searchByKeyword(List<Task> tasks, String keyword) {
-    if (keyword.isEmpty) return tasks;
-    final lowerKeyword = keyword.toLowerCase();
+  static List<Task> searchByKeyword(
+    List<Task> tasks,
+    String keyword, {
+    Map<String, String> tagNames = const {},
+  }) {
+    final lowerKeyword = keyword.trim().toLowerCase();
+    if (lowerKeyword.isEmpty) return tasks;
+    final matchingTags = {
+      for (final tag in tagNames.entries)
+        if (tag.value.toLowerCase().contains(lowerKeyword)) tag.key,
+    };
     return tasks
         .where(
           (t) =>
               t.title.toLowerCase().contains(lowerKeyword) ||
-              (t.content?.toLowerCase().contains(lowerKeyword) ?? false),
+              (t.content?.toLowerCase().contains(lowerKeyword) ?? false) ||
+              (t.assignee?.toLowerCase().contains(lowerKeyword) ?? false) ||
+              (matchingTags.isNotEmpty && t.tagIds.any(matchingTags.contains)),
         )
         .toList();
   }

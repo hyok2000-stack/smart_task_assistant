@@ -61,8 +61,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openReminderTask(intent)
+    }
+
+    private fun openReminderTask(source: Intent) {
+        val id = source.getStringExtra("reminder_task_id") ?: return
+        source.removeExtra("reminder_task_id")
+        ReminderBridge.getInstance().sendEvent(org.json.JSONObject().apply {
+            put("action", "edit")
+            put("type", "task")
+            put("id", id)
+        }.toString())
+    }
+
     override fun onResume() {
         super.onResume()
+        openReminderTask(intent)
         notifyReminderAppState(true)
         // APP 回前台刷新桌面小组件数据
         TodayWidgetProvider.updateAll(this)
@@ -196,6 +212,31 @@ class MainActivity : FlutterActivity() {
         reminderMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, REMINDER_METHOD_CHANNEL)
         reminderMethodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "testReminder" -> {
+                    try {
+                        when (call.arguments as? String) {
+                            "vibration" -> ReminderAudioHelper(this).playVibration()
+                            "sound" -> check(ReminderAudioHelper(this).playReminderSound() != null)
+                            "background" -> {
+                                val manager = getSystemService(android.app.AlarmManager::class.java)
+                                val request = Intent(this, ReminderAlarmReceiver::class.java)
+                                    .setAction(ReminderAlarmReceiver.ACTION_TEST)
+                                val pending = android.app.PendingIntent.getBroadcast(
+                                    this, 3025, request,
+                                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                                )
+                                manager.setExactAndAllowWhileIdle(
+                                    android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                                    android.os.SystemClock.elapsedRealtime() + 60_000L, pending
+                                )
+                            }
+                            else -> error("Unknown test")
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("TEST_FAILED", e.message, null)
+                    }
+                }
                 "isGmsAvailable" -> {
                     // 检测 Google Play Services 是否可用（华为设备通常不可用）
                     try {

@@ -178,12 +178,18 @@ class ReminderAudioHelper(private val context: Context) {
             }
 
             val pattern = longArrayOf(0, 300, 100, 300, 100, 300)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = VibrationEffect.createWaveform(pattern, -1)
-                vibrator.vibrate(effect)
+            // 后台振动需声明闹钟用途，与提醒铃声保持一致。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = android.os.VibrationAttributes.Builder()
+                    .setUsage(android.os.VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1), attrs)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1), alarmAudioAttributes)
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(pattern, -1)
+                vibrator.vibrate(pattern, -1, alarmAudioAttributes)
             }
             Log.d(TAG, "Reminder vibration started")
         } catch (e: Exception) {

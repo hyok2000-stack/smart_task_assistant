@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../models/task.dart';
+import '../utils/task_filter.dart';
 import '../models/sync_queue_item.dart';
 import '../models/tag.dart';
 import '../models/habit.dart';
@@ -127,20 +128,12 @@ class TaskProvider extends ChangeNotifier {
       result = result.where((t) => t.tagIds.contains(_filterTagId)).toList();
     }
 
-    if (_searchQuery.isNotEmpty) {
-      final q = _searchQuery.toLowerCase();
-      // 预构建 tagId -> tagName 映射，支持按标签名搜索
-      final tagNameById = {
-        for (final tag in _tags) tag.id: tag.name.toLowerCase(),
-      };
-      result = result
-          .where((t) =>
-              t.title.toLowerCase().contains(q) ||
-              (t.content?.toLowerCase().contains(q) ?? false) ||
-              (t.assignee?.toLowerCase().contains(q) ?? false) ||
-              // 按标签名匹配
-              t.tagIds.any((id) => (tagNameById[id] ?? '').contains(q)))
-          .toList();
+    if (_searchQuery.trim().isNotEmpty) {
+      result = TaskFilter.searchByKeyword(
+        result,
+        _searchQuery,
+        tagNames: {for (final tag in _tags) tag.id: tag.name},
+      );
     }
 
     if (_filterDateFrom != null || _filterDateTo != null) {
@@ -711,7 +704,9 @@ class TaskProvider extends ChangeNotifier {
     try {
       final restored = await DatabaseHelper().restoreFromTrash(trashId);
       if (restored != null) {
+        _recentlyDeletedTasks.remove(trashId);
         await loadData();
+        _notifyNativeDataChanged('task', trashId);
         await _syncTaskSilently(restored);
         return true;
       }
@@ -746,19 +741,14 @@ class TaskProvider extends ChangeNotifier {
     try {
       // Save real task data before removing
       final realTask = _tasks.where((t) => t.id == id).firstOrNull;
-      // 删除前缓存任务对象，供 UI 层"撤销删除"恢复（按 id 存储，支持多个）
-      if (realTask != null) _recentlyDeletedTasks[id] = realTask;
-      // 删除前触发一次自动备份（节流），作为数据安全兜底
+      if (realTask == null) return;
       await _triggerAutoBackup();
-      // 快照进回收站（30 天内可在回收站页面恢复）
-      if (realTask != null) {
-        try {
-          await DatabaseHelper().moveToTrash(realTask);
-        } catch (e) {
-          debugPrint('移入回收站失败（已忽略，继续删除）: $e');
-        }
+      if (kIsWeb) {
+        await _storage.deleteTask(id);
+        _recentlyDeletedTasks[id] = realTask;
+      } else {
+        await DatabaseHelper().moveToTrash(realTask);
       }
-      await _storage.deleteTask(id);
       _tasks.removeWhere((t) => t.id == id);
 
       // 重新计算今日任务和逾期任务（使用统一的计算方法）
@@ -766,13 +756,7 @@ class TaskProvider extends ChangeNotifier {
 
       notifyListeners();
       _notifyNativeDataChanged('task', id);
-      final deletedTask = realTask ??
-          Task(
-            id: id,
-            title: 'deleted',
-            updatedAt: DateTime.now(),
-          );
-      _syncTaskSilently(deletedTask, deleted: true);
+      _syncTaskSilently(realTask, deleted: true);
     } catch (e) {
       _error = e.toString();
       notifyListeners();
@@ -894,6 +878,7 @@ class TaskProvider extends ChangeNotifier {
   /// 恢复指定 id 的已删除任务（按 id 从缓存取出，而非只恢复最后一个）。
   /// 将缓存的任务重新插回 DB 和内存列表。返回是否恢复成功。
   Future<bool> undoDeleteTask(String id) async {
+    if (!kIsWeb) return restoreFromTrash(id);
     final task = _recentlyDeletedTasks.remove(id);
     if (task == null) return false;
     try {

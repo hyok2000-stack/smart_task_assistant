@@ -30,7 +30,7 @@ class ReminderActionDialog extends StatelessWidget {
   static const List<Map<String, dynamic>> _timeOptions = [
     {'minutes': 10, 'label': '10分钟后'},
     {'minutes': 60, 'label': '1小时后'},
-    {'minutes': -1, 'label': '今天不再'},
+    {'minutes': -1, 'label': '今天不再提醒'},
   ];
 
   @override
@@ -143,26 +143,18 @@ class ReminderActionDialog extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  ..._timeOptions.map((option) {
-                    return Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: _buildTimeButton(
-                          context: context,
-                          label: option['label'] as String,
-                          minutes: option['minutes'] as int,
-                        ),
-                      ),
-                    );
-                  }),
-                  // 真延期：任务截止时间顺延一天（区别于临时静音的稍后提醒）
-                  Expanded(
-                    child: _buildPostponeButton(context),
-                  ),
-                ],
-              ),
+            LayoutBuilder(builder: (context, bounds) {
+              final width = bounds.maxWidth < 228 ||
+                      MediaQuery.textScalerOf(context).scale(13) > 16
+                  ? bounds.maxWidth : (bounds.maxWidth - 10) / 2;
+              return Wrap(spacing: 10, runSpacing: 8, children: [
+                for (final option in _timeOptions)
+                  SizedBox(width: width, child: _buildTimeButton(
+                    context: context, label: option['label'] as String,
+                    minutes: option['minutes'] as int)),
+                SizedBox(width: width, child: _buildPostponeButton(context)),
+              ]);
+            }),
               const SizedBox(height: 20),
               // 不再提醒按钮
               SizedBox(

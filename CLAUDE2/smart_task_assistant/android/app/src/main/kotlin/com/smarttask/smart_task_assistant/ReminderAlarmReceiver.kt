@@ -25,6 +25,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "ReminderAlarmReceiver"
 
+        const val ACTION_TEST = "com.smarttask.smart_task_assistant.TEST_REMINDER"
         /** Action: 周期性检查 */
         const val ACTION_CHECK = "com.smarttask.smart_task_assistant.ACTION_ALARM_CHECK"
 
@@ -84,6 +85,30 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        // 单次诊断不进入周期检查，也不写入用户的任务或提醒历史。
+        if (intent.action == ACTION_TEST) {
+            try {
+                val nm = context.getSystemService(android.app.NotificationManager::class.java)
+                if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(FALLBACK_CHANNEL_ID) == null) {
+                    nm.createNotificationChannel(android.app.NotificationChannel(
+                        FALLBACK_CHANNEL_ID, "任务提醒（兜底铃声）", android.app.NotificationManager.IMPORTANCE_HIGH
+                    ).apply { enableVibration(true) })
+                }
+                val notification = androidx.core.app.NotificationCompat.Builder(context, FALLBACK_CHANNEL_ID)
+                    .setSmallIcon(context.applicationInfo.icon)
+                    .setContentTitle("后台提醒测试")
+                    .setContentText("测试通知已送达，点击打开任务助手")
+                    .setContentIntent(reminderOpenIntent(context))
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(300_000L)
+                    .build()
+                nm.notify("diagnostic", 3025, notification)
+                ReminderAudioHelper(context).playVibration()
+            } catch (e: Exception) {
+                Log.e(TAG, "Reminder diagnostic failed", e)
+            }
+            return
+        }
         Log.d(TAG, "Alarm received: action=${intent.action}")
 
         // 立即获取 WakeLock，防止 CPU 在启动 Service 前回睡
@@ -256,25 +281,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 nm.createNotificationChannel(channel)
             }
 
-            // 直接振动一次（与 ReminderAudioHelper 相同的节奏），不依赖通知渠道设置
-            try {
-                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager)
-                        ?.defaultVibrator
-                } else {
-                    @Suppress("DEPRECATION")
-                    context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
-                }
-                val pattern = longArrayOf(0, 300, 100, 300, 100, 300)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator?.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator?.vibrate(pattern, -1)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Fallback vibration failed", e)
-            }
+            ReminderAudioHelper(context).playVibration()
 
             // 点击通知打开全屏提醒页（fullScreenIntent 由系统决定是否弹出）
             val contentIntent = Intent(context, FullScreenReminderActivity::class.java).apply {
@@ -295,6 +302,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 .setAutoCancel(true)
                 .setTimeoutAfter(60_000L)
                 .setFullScreenIntent(pendingIntent, true)
+                .setContentIntent(reminderOpenIntent(context))
                 .build()
 
             nm.notify(FALLBACK_NOTIFICATION_ID, notification)

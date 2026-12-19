@@ -19,6 +19,8 @@ import 'focus_screen.dart';
 import '../utils/app_localizations.dart';
 import '../services/weather_service.dart';
 import '../services/ai_service.dart';
+import '../utils/task_agenda.dart';
+import 'agenda_screen.dart';
 import '../models/city.dart';
 import '../widgets/city_selector_dialog.dart';
 import '../services/backend_api_service.dart';
@@ -163,7 +165,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         ),
       ),
       bottomNavigationBar: _buildBottomNav(),
-      floatingActionButton: _buildFAB(),
+      floatingActionButton: _currentIndex < 2 ? _buildFAB() : null,
     );
   }
 
@@ -291,6 +293,20 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                               _buildTodayPendingChip(provider),
                               const SizedBox(width: 8),
                               _buildSyncDot(provider),
+                              const Spacer(),
+                              IconButton(
+                                tooltip: '收集箱',
+                                icon: Badge.count(
+                                  count: provider.tasks.where(inInbox).length,
+                                  isLabelVisible: provider.tasks.any(inInbox),
+                                  child: const Icon(Icons.inbox_outlined)),
+                                onPressed: () => Navigator.push(context, MaterialPageRoute(
+                                  builder: (_) => const AgendaScreen(inbox: true)))),
+                              IconButton(
+                                tooltip: '每日简报',
+                                icon: const Icon(Icons.summarize_outlined),
+                                onPressed: () => Navigator.push(context, MaterialPageRoute(
+                                  builder: (_) => const AgendaScreen(inbox: false)))),
                             ],
                           ),
                         ],
@@ -345,7 +361,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 ),
               ),
             // 待处理任务列表 - 逾期任务排前面，然后是今日任务
-            provider.todayTasks.every((t) => t.isCompleted) &&
+            provider.todayTasks.every((t) => !isOpenTask(t)) &&
                     provider.overdueTasks.isEmpty
                 ? SliverToBoxAdapter(
                     child: provider.todayTasks.isEmpty
@@ -383,28 +399,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                           ),
                   )
                 : Builder(builder: (context) {
-                    // 逾期任务（未完成的）排最前
-                    final overdueUncompleted = provider.overdueTasks
-                        .where((t) => !t.isCompleted)
-                        .toList();
-                    // 今日未完成任务
-                    final todayUncompleted = provider.todayTasks
-                        .where((t) => !t.isCompleted)
-                        .toList();
-
-                    // 「即将到期优先」排序：有截止时间的按 dueTime 升序在前，
-                    // 无截止时间的沉到底部（保持原相对顺序，使用稳定排序）。
-                    // 各组内排序后再合并：逾期区 > 今日区。
-                    overdueUncompleted.sort(_compareByDueTime);
-                    todayUncompleted.sort(_compareByDueTime);
-
-                    final overdueIds =
-                        overdueUncompleted.map((t) => t.id).toSet();
-                    final mergedTasks = [
-                      ...overdueUncompleted,
-                      ...todayUncompleted
-                          .where((t) => !overdueIds.contains(t.id)),
-                    ];
+                    final mergedTasks = agendaFor(provider.todayTasks, DateTime.now());
+                    final overdueIds = provider.overdueTasks.map((t) => t.id).toSet();
                     return SliverPadding(
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       sliver: SliverList(
@@ -426,6 +422,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                       )
                                     : null,
                                 child: TaskCard(
+                         onEdit: () => _editTask(task),
                                   task: task,
                                   subtaskDone: (provider
                                           .subtasksByParentId[task.id] ??
@@ -735,6 +732,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
                                 child: TaskCard(
+                         onEdit: () => _editTask(task),
                                   task: task,
                                   subtaskDone: (provider
                                           .subtasksByParentId[task.id] ??
@@ -1405,7 +1403,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   /// 今日待办数量胶囊：未完成的今日任务数（含逾期），0 时置灰
   Widget _buildTodayPendingChip(TaskProvider provider) {
-    final count = provider.todayTasks.where((t) => !t.isCompleted).length;
+    final count = provider.todayTasks.where(isOpenTask).length;
     final hasTasks = count > 0;
     final color =
         hasTasks ? AppTheme.primaryColor : AppTheme.textSecondaryColor;
@@ -1438,12 +1436,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   /// 构建AI建议卡片 - 紧凑单行横幅
   Widget _buildAISuggestionCard(TaskProvider provider) {
     final l = context.l;
-    final uncompletedTasks =
-        provider.todayTasks.where((t) => !t.isCompleted).toList();
-    final highPriorityTasks =
-        uncompletedTasks.where((t) => t.priority == TaskPriority.high).toList();
-    final highPriorityTask =
-        highPriorityTasks.isNotEmpty ? highPriorityTasks.first : null;
+    final now = DateTime.now();
+    final uncompletedTasks = agendaFor(provider.todayTasks, now);
+    final first = uncompletedTasks.firstOrNull;
+    final urgent = first?.dueTime?.isBefore(DateTime(now.year, now.month, now.day + 1)) ?? false;
+    final highPriorityTask = urgent || first?.priority == TaskPriority.high ? first : null;
 
     String suggestion = l.aiNoPendingTasks;
     if (highPriorityTask != null) {
@@ -1457,13 +1454,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     // AI 生成个性化建议：本地文案先行，AI 返回后覆盖（任务列表变化才重新请求）
     final aiSig =
-        '${uncompletedTasks.length}:${highPriorityTask?.id ?? ''}';
+        '$urgent:${uncompletedTasks.map((t) => "${t.id}:${t.updatedAt}").join(",")}';
     if (_aiSuggestionSig != aiSig) {
       _aiSuggestionSig = aiSig;
-      _aiService.generateSuggestion(uncompletedTasks).then((aiText) {
-        if (!mounted || aiText == null || aiText.isEmpty) return;
+      _aiSuggestionText = null;
+      if (!urgent && uncompletedTasks.isNotEmpty) {
+        _aiService.generateSuggestion(uncompletedTasks).then((aiText) {
+        if (!mounted || aiSig != _aiSuggestionSig || aiText == null || aiText.isEmpty) return;
         setState(() => _aiSuggestionText = aiText);
       });
+      }
     }
     if (_aiSuggestionText != null && _aiSuggestionText!.isNotEmpty) {
       suggestion = _aiSuggestionText!;
@@ -1626,7 +1626,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                           ),
                         ),
                         if (task.content != null &&
-                            task.content!.isNotEmpty) ...[
+                            task.content!.isNotEmpty && task.content!.trim() != task.title.trim()) ...[
                           const SizedBox(height: 12),
                           Text(
                             task.content!,
@@ -1641,7 +1641,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         _buildDetailRow(
                           Icons.access_time_rounded,
                           l.deadline,
-                          task.dueTimeDescription,
+                          task.dueTime == null ? '未设置' : task.dueTimeDescription,
                         ),
                         _buildDetailRow(
                           Icons.add_circle_outline,
@@ -3672,6 +3672,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   /// - 一方无 dueTime：无截止时间的沉到底部
   /// - 都无 dueTime：保持相等（稳定排序会保留原相对顺序）
   int _compareByDueTime(Task a, Task b) {
+    if (isOpenTask(a) != isOpenTask(b)) return isOpenTask(a) ? -1 : 1;
     final aNull = a.dueTime == null;
     final bNull = b.dueTime == null;
     if (aNull && bNull) return 0;
@@ -4179,6 +4180,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     padding:
                         const EdgeInsets.only(left: 16, right: 16, bottom: 12),
                     child: TaskCard(
+                         onEdit: () => _editTask(task),
                       task: task,
                       onTap: () => _showTaskDetail(task),
                       isDistributed:

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 /// 应用国际化工具类
@@ -83,7 +84,9 @@ class AppLocalizations {
   String get taskStart => '任务已开始';
   String get taskRestore => '任务已恢复';
   String get confirmDelete => '确认删除';
-  String get confirmDeleteHint => '确定要删除这个任务吗？此操作不可撤销。';
+  String get confirmDeleteHint => kIsWeb
+      ? '确定要删除这个任务吗？'
+      : '删除后可在「设置 → 回收站」中恢复，保留 30 天。';
   String get changeStatus => '修改状态';
   String get editTask => '编辑任务';
   String get addTask => '添加任务';

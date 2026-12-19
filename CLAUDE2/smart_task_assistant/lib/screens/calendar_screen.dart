@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:table_calendar/table_calendar.dart';
 import '../models/task.dart';
+import '../utils/task_agenda.dart';
 import '../models/tag.dart';
 import '../providers/task_provider.dart';
 import '../screens/add_task_screen.dart';
@@ -44,6 +45,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 lastDay: DateTime(2027, 12, 31),
                 focusedDay: _focusedDay,
                 calendarFormat: _calendarFormat,
+                availableCalendarFormats: const {
+                  CalendarFormat.month: '月',
+                  CalendarFormat.twoWeeks: '双周',
+                  CalendarFormat.week: '周',
+                },
                 selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
                 onDaySelected: (selectedDay, focusedDay) {
                   setState(() {
@@ -119,7 +125,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
   Widget _buildCalendarActions(BuildContext context, List<Task> allTasks) {
     final day = _selectedDay ?? _focusedDay;
     final unplanned = allTasks
-        .where((task) => task.startTime == null && task.dueTime == null)
+        .where(inInbox)
         .toList();
 
     return SafeArea(
@@ -134,7 +140,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     ? null
                     : () => _showUnplannedTasks(context, unplanned),
                 icon: const Icon(Icons.inbox_outlined),
-                label: Text('未安排 ${unplanned.length}'),
+                label: Text('收集箱 ${unplanned.length}'),
               ),
             ),
             const SizedBox(width: 12),

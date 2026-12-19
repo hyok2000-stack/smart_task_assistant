@@ -1,4 +1,3 @@
-import 'dart:math';
 import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
@@ -14,6 +13,7 @@ import '../services/speech_input_service.dart';
 import '../services/task_parse_controller.dart';
 import '../theme/app_theme.dart';
 import '../utils/color_utils.dart';
+import '../utils/task_agenda.dart';
 import 'ocr_source_sheet.dart';
 import 'tag_create_dialog.dart';
 
@@ -45,6 +45,9 @@ class _QuickAddModalState extends State<QuickAddModal> {
   int? _selectedReminderMinutes = 10; // 提前提醒时间（默认10分钟）
   bool _reminderVoiceEnabled = true; // 默认启用语音提醒
   List<String> _selectedTags = ['工作'];
+
+  List<Tag> _existingTags(Iterable<String> names) =>
+      Tag.matchExisting(names, context.read<TaskProvider>().tags);
   bool _isCreating = false;
 
   // 自定义提醒时间
@@ -52,12 +55,17 @@ class _QuickAddModalState extends State<QuickAddModal> {
   bool _showCustomReminder = false;
 
   // 周期任务
-  bool _isRecurring = true; // 默认每日周期
-  String? _recurringRule = 'daily'; // daily, weekly, monthly, yearly；null=单次
-  bool _recurringManuallySet = false; // 用户手动改过周期后，解析不再自动覆盖
-  // 周期词：口述文本里出现则视为明确要求重复
-  static final RegExp _repeatWordRe =
-      RegExp('每天|每日|每周|星期|礼拜|每月|每年|工作日');
+  bool _isRecurring = false;
+  String? _recurringRule;
+  bool _recurringManuallySet = false;
+  bool _moreOptions = false;
+  bool _manualDate = false;
+
+  void _applyRepeat(String input) {
+    if (_recurringManuallySet) return;
+    _recurringRule = repeatRuleFor(input);
+    _isRecurring = _recurringRule != null;
+  }
 
   // 语音可用性预检：null=检测中，false=系统识别与离线识别都不可用（按钮置灰）
   bool? _speechSupported;
@@ -132,13 +140,14 @@ class _QuickAddModalState extends State<QuickAddModal> {
       // AI 优先解析（未配置/失败自动回退本地规则，见 TaskParseController）
       final result = await TaskParseController.parseWithEngine(input);
 
-      if (result != null && mounted) {
+      if (result != null && mounted && input == _controller.text) {
         final s = TaskParseController.resolve(result);
         setState(() {
           _parsedTask = result;
           _selectedPriority = s.priority;
-          _selectedDueTime = s.dueTime;
-          _selectedTags = s.tags;
+          _applyRepeat(input);
+          if (!_manualDate) _selectedDueTime = s.dueTime;
+          _selectedTags = _existingTags(s.tags).map((tag) => tag.name).toList();
           // 应用推荐的提醒时间（不在预设内时展开自定义输入框）
           if (s.reminderMinutes != null) {
             _selectedReminderMinutes = s.reminderMinutes;
@@ -165,7 +174,11 @@ class _QuickAddModalState extends State<QuickAddModal> {
   /// 使用本地规则解析输入（手动调用）
   void _parseInputLocal(String input) {
     if (input.trim().isEmpty) {
-      setState(() => _parsedTask = null);
+      setState(() {
+        _parsedTask = null;
+        _applyRepeat('');
+        if (!_manualDate) _selectedDueTime = null;
+      });
       return;
     }
 
@@ -176,14 +189,9 @@ class _QuickAddModalState extends State<QuickAddModal> {
       _parsedTask = result;
       // 自动更新选择器的值
       _selectedPriority = s.priority;
-      _selectedDueTime = s.dueTime;
-      _selectedTags = s.tags;
-      // 周期默认策略：默认每日；但解析出明确日期且未提及周期词 → 单次，
-      // 避免一次性会议变成天天重复
-      if (!_recurringManuallySet) {
-        _isRecurring = _repeatWordRe.hasMatch(input) || s.dueTime == null;
-        _recurringRule = _isRecurring ? 'daily' : null;
-      }
+      if (!_manualDate) _selectedDueTime = s.dueTime;
+      _selectedTags = _existingTags(s.tags).map((tag) => tag.name).toList();
+      _applyRepeat(input);
       // 应用推荐的提醒时间（不在预设内时展开自定义输入框）
       if (s.reminderMinutes != null) {
         _selectedReminderMinutes = s.reminderMinutes;
@@ -192,7 +200,7 @@ class _QuickAddModalState extends State<QuickAddModal> {
           _customReminderMinutes = s.customReminderMinutes;
         }
       }
-        });
+    });
   }
 
   /// 使用AI智能识别（手动调用）
@@ -201,16 +209,16 @@ class _QuickAddModalState extends State<QuickAddModal> {
 
     setState(() => _isAILoading = true);
     try {
-      final result = await TaskParseController.parseWithEngine(
-        _controller.text,
-      );
-      if (result != null && mounted) {
+      final input = _controller.text;
+      final result = await TaskParseController.parseWithEngine(input);
+      if (result != null && mounted && input == _controller.text) {
         final s = TaskParseController.resolve(result);
         setState(() {
           _parsedTask = result;
           _selectedPriority = s.priority;
-          _selectedDueTime = s.dueTime;
-          _selectedTags = s.tags;
+          _applyRepeat(input);
+          if (!_manualDate) _selectedDueTime = s.dueTime;
+          _selectedTags = _existingTags(s.tags).map((tag) => tag.name).toList();
         });
       }
     } finally {
@@ -244,6 +252,7 @@ class _QuickAddModalState extends State<QuickAddModal> {
 
       if (time != null) {
         setState(() {
+          _manualDate = true;
           _selectedDueTime = DateTime(
             date.year,
             date.month,
@@ -259,34 +268,9 @@ class _QuickAddModalState extends State<QuickAddModal> {
   Future<void> _createTask() async {
     if (_controller.text.trim().isEmpty || _isCreating) return;
 
-    if (_selectedDueTime == null) {
-      final choice = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('未设置截止日期'),
-          content: const Text('设置截止日期后，应用可以更准确地安排提醒和任务进度。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('返回编辑'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('仍然创建'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              icon: const Icon(Icons.event_outlined),
-              label: const Text('设置截止日期'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || choice == null) return;
-      if (choice) {
-        await _selectDueTime();
-        if (!mounted || _selectedDueTime == null) return;
-      }
+    if (_selectedDueTime == null && _isRecurring) {
+      await _selectDueTime();
+      if (!mounted || _selectedDueTime == null) return;
     }
 
     setState(() => _isCreating = true);
@@ -307,13 +291,15 @@ class _QuickAddModalState extends State<QuickAddModal> {
         title: (_editableTitle?.isNotEmpty == true)
             ? _editableTitle!
             : parsed.title,
-        content: _controller.text,
+        content: _controller.text.trim() == (_editableTitle ?? parsed.title)
+            ? null
+            : _controller.text.trim(),
         dueTime: dueTime,
         priority: _selectedPriority,
         status: TaskStatus.pending,
         isRecurring: _isRecurring,
         recurringRule: _isRecurring ? _recurringRule : null,
-        reminderMinutes: _selectedReminderMinutes,
+        reminderMinutes: dueTime == null ? null : _selectedReminderMinutes,
         reminderVoiceEnabled: _reminderVoiceEnabled,
         reminderVoiceType: 'female',
         reminderVoiceStyle: 'lively',
@@ -325,55 +311,7 @@ class _QuickAddModalState extends State<QuickAddModal> {
 
       final provider = context.read<TaskProvider>();
 
-      // 收集所有标签ID（包括默认标签、自定义标签和新创建的标签）
-      final tagIds = <String>[];
-
-      // 包含默认标签
-      final defaultTags = Tag.getDefaultTags();
-
-      // 处理标签：找到对应的ID或创建新标签
-      for (final tagName in _selectedTags) {
-        if (tagName.trim().isEmpty) continue;
-
-        Tag? tag;
-
-        // 先在默认标签中查找
-        try {
-          tag = defaultTags.firstWhere(
-            (t) => t.name.toLowerCase() == tagName.trim().toLowerCase(),
-          );
-        } catch (e) {
-          tag = null;
-        }
-
-        // 如果找到默认标签，直接添加
-        if (tag != null) {
-          tagIds.add(tag.id);
-          continue;
-        }
-
-        // 在自定义标签中查找
-        try {
-          tag = provider.tags.firstWhere(
-            (t) => t.name.toLowerCase() == tagName.trim().toLowerCase(),
-          );
-        } catch (e) {
-          tag = null;
-        }
-
-        if (tag != null) {
-          tagIds.add(tag.id);
-        } else {
-          // 创建新标签
-          final newTag = Tag(
-            id: const Uuid().v4(),
-            name: tagName.trim(),
-            color: _getRandomTagColor(),
-          );
-          await provider.addTag(newTag);
-          tagIds.add(newTag.id);
-        }
-      }
+      final tagIds = _existingTags(_selectedTags).map((tag) => tag.id).toList();
 
       // 将标签ID关联到任务
       final taskWithTags = task.copyWith(tagIds: tagIds);
@@ -387,7 +325,9 @@ class _QuickAddModalState extends State<QuickAddModal> {
               children: [
                 const Icon(Icons.check_circle, color: Colors.white),
                 const SizedBox(width: 12),
-                Expanded(child: Text('任务「${parsed.title}」创建成功')),
+                Expanded(
+                    child: Text(
+                        dueTime == null ? '已保存到收集箱' : '任务「${task.title}」创建成功')),
               ],
             ),
             behavior: SnackBarBehavior.floating,
@@ -412,20 +352,6 @@ class _QuickAddModalState extends State<QuickAddModal> {
         setState(() => _isCreating = false);
       }
     }
-  }
-
-  String _getRandomTagColor() {
-    final colors = [
-      '#6366F1',
-      '#8B5CF6',
-      '#EC4899',
-      '#EF4444',
-      '#F59E0B',
-      '#10B981',
-      '#06B6D4',
-      '#3B82F6',
-    ];
-    return colors[Random().nextInt(colors.length)];
   }
 
   @override
@@ -537,9 +463,7 @@ class _QuickAddModalState extends State<QuickAddModal> {
                                         ? '此设备无系统语音识别（可用输入法语音键替代）'
                                         : (_isRecognizing
                                             ? '识别中…'
-                                            : (_isListening
-                                                ? '停止语音'
-                                                : '语音输入')),
+                                            : (_isListening ? '停止语音' : '语音输入')),
                                     child: IconButton(
                                       icon: _isRecognizing
                                           ? const SizedBox(
@@ -673,7 +597,8 @@ class _QuickAddModalState extends State<QuickAddModal> {
                                       horizontal: 12, vertical: 14),
                                   decoration: BoxDecoration(
                                     color: _selectedDueTime != null
-                                        ? AppTheme.primaryColor.withValues(alpha: 0.1)
+                                        ? AppTheme.primaryColor
+                                            .withValues(alpha: 0.1)
                                         : Colors.grey.shade50,
                                     borderRadius: BorderRadius.circular(12),
                                     border: Border.all(
@@ -710,8 +635,10 @@ class _QuickAddModalState extends State<QuickAddModal> {
                                       ),
                                       if (_selectedDueTime != null)
                                         GestureDetector(
-                                          onTap: () => setState(
-                                              () => _selectedDueTime = null),
+                                          onTap: () => setState(() {
+                                            _manualDate = true;
+                                            _selectedDueTime = null;
+                                          }),
                                           child: Icon(Icons.clear,
                                               size: 16,
                                               color: Colors.grey.shade600),
@@ -723,225 +650,250 @@ class _QuickAddModalState extends State<QuickAddModal> {
                             ),
                           ],
                         ),
-                        // 提醒时间选择
-                        const SizedBox(height: 16),
-                        _buildReminderSelector(),
-                        // 语音提醒开关（仅在选择了提醒时间时显示）
-                        if (_selectedReminderMinutes != null) ...[
+                        TextButton.icon(
+                          onPressed: () =>
+                              setState(() => _moreOptions = !_moreOptions),
+                          icon: Icon(_moreOptions
+                              ? Icons.expand_less
+                              : Icons.expand_more),
+                          label: Text(_moreOptions ? '收起设置' : '提醒、标签和重复设置'),
+                        ),
+                        if (_moreOptions) ...[
                           const SizedBox(height: 16),
-                          _buildVoiceReminderToggle(),
-                        ],
-                        // 标签选择区域
-                        const SizedBox(height: 16),
-                        _buildTagSelector(),
+                          _buildReminderSelector(),
+                          // 语音提醒开关（仅在选择了提醒时间时显示）
+                          if (_selectedReminderMinutes != null) ...[
+                            const SizedBox(height: 16),
+                            _buildVoiceReminderToggle(),
+                          ],
+                          // 标签选择区域
+                          const SizedBox(height: 16),
+                          _buildTagSelector(),
 
-                        // 已选标签显示
-                        if (_selectedTags.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: _selectedTags.map((tag) {
-                              return Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: AppTheme.primaryColor.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color:
-                                        AppTheme.primaryColor.withValues(alpha: 0.3),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.label,
-                                        size: 14, color: AppTheme.primaryColor),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      tag,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: AppTheme.primaryColor,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    GestureDetector(
-                                      onTap: () {
-                                        setState(() {
-                                          _selectedTags.remove(tag);
-                                        });
-                                      },
-                                      child: const Icon(Icons.close,
-                                          size: 14,
-                                          color: AppTheme.primaryColor),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ],
-                        // 周期任务选择
-                        Container(
-                          margin: const EdgeInsets.only(top: 12),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: _isRecurring
-                                ? const Color(0xFF8B5CF6).withValues(alpha: 0.1)
-                                : Colors.grey.shade50,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: _isRecurring
-                                  ? const Color(0xFF8B5CF6).withValues(alpha: 0.3)
-                                  : Colors.grey.shade200,
-                            ),
-                          ),
-                          child: Column(
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(
-                                    Icons.repeat_rounded,
-                                    size: 18,
-                                    color: _isRecurring
-                                        ? const Color(0xFF8B5CF6)
-                                        : Colors.grey.shade600,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  const Text(
-                                    '周期任务',
-                                    style: TextStyle(fontSize: 14),
-                                  ),
-                                  const Spacer(),
-                                  Switch(
-                                    value: _isRecurring,
-                                    onChanged: (value) {
-                                      setState(() {
-                                        _isRecurring = value;
-                                        _recurringManuallySet = true;
-                                      });
-                                    },
-                                    activeThumbColor: const Color(0xFF8B5CF6),
-                                  ),
-                                ],
-                              ),
-                              if (_isRecurring) ...[
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  children: [
-                                    _buildRecurringChip('每天', 'daily'),
-                                    _buildRecurringChip('每周', 'weekly'),
-                                    _buildRecurringChip('每月', 'monthly'),
-                                    _buildRecurringChip('每年', 'yearly'),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        // AI 识别按钮
-                        Container(
-                          margin: const EdgeInsets.only(top: 12),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed:
-                                      _isAILoading ? null : _parseInputWithAI,
-                                  icon: _isAILoading
-                                      ? const SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                              strokeWidth: 2),
-                                        )
-                                      : const Icon(Icons.auto_awesome,
-                                          size: 18),
-                                  label: Text(
-                                      _isAILoading ? 'AI识别中...' : 'AI智能识别'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: const Color(0xFF6366F1),
-                                    side: const BorderSide(
-                                        color: Color(0xFF6366F1)),
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 12),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        // 解析结果预览
-                        if (_parsedTask != null) ...[
-                          const SizedBox(height: 16),
-                          _buildParsedPreview(),
-                        ],
-                        const SizedBox(height: 24),
-                        // 按钮
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                style: TextButton.styleFrom(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 16),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                ),
-                                child: const Text('取消'),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              flex: 2,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: [
-                                      AppTheme.primaryColor,
-                                      AppTheme.primaryColor.withValues(alpha: 0.8),
-                                    ],
-                                  ),
-                                  borderRadius: BorderRadius.circular(14),
-                                  boxShadow: [
-                                    BoxShadow(
+                          // 已选标签显示
+                          if (_selectedTags.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: _selectedTags.map((tag) {
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.primaryColor
+                                        .withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
                                       color: AppTheme.primaryColor
                                           .withValues(alpha: 0.3),
-                                      blurRadius: 12,
-                                      offset: const Offset(0, 4),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.label,
+                                          size: 14,
+                                          color: AppTheme.primaryColor),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        tag,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: AppTheme.primaryColor,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      GestureDetector(
+                                        onTap: () {
+                                          setState(() {
+                                            _selectedTags.remove(tag);
+                                          });
+                                        },
+                                        child: const Icon(Icons.close,
+                                            size: 14,
+                                            color: AppTheme.primaryColor),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                          // 周期任务选择
+                          Container(
+                            margin: const EdgeInsets.only(top: 12),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: _isRecurring
+                                  ? const Color(0xFF8B5CF6)
+                                      .withValues(alpha: 0.1)
+                                  : Colors.grey.shade50,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: _isRecurring
+                                    ? const Color(0xFF8B5CF6)
+                                        .withValues(alpha: 0.3)
+                                    : Colors.grey.shade200,
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.repeat_rounded,
+                                      size: 18,
+                                      color: _isRecurring
+                                          ? const Color(0xFF8B5CF6)
+                                          : Colors.grey.shade600,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Text(
+                                      '周期任务',
+                                      style: TextStyle(fontSize: 14),
+                                    ),
+                                    const Spacer(),
+                                    Switch(
+                                      value: _isRecurring,
+                                      onChanged: (value) {
+                                        setState(() {
+                                          _isRecurring = value;
+                                          _recurringRule =
+                                              value ? 'daily' : null;
+                                          _recurringManuallySet = true;
+                                        });
+                                      },
+                                      activeThumbColor: const Color(0xFF8B5CF6),
                                     ),
                                   ],
                                 ),
-                                child: ElevatedButton.icon(
-                                  onPressed: _isCreating ? null : _createTask,
-                                  icon: const Icon(Icons.add_task, size: 18),
-                                  label: const Text('创建任务'),
-                                  style: ElevatedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 16),
-                                    backgroundColor: Colors.transparent,
-                                    shadowColor: Colors.transparent,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
+                                if (_isRecurring) ...[
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    children: [
+                                      _buildRecurringChip('每天', 'daily'),
+                                      _buildRecurringChip('每周', 'weekly'),
+                                      _buildRecurringChip('每月', 'monthly'),
+                                      _buildRecurringChip('每年', 'yearly'),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          // AI 识别按钮
+                          Container(
+                            margin: const EdgeInsets.only(top: 12),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed:
+                                        _isAILoading ? null : _parseInputWithAI,
+                                    icon: _isAILoading
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                                strokeWidth: 2),
+                                          )
+                                        : const Icon(Icons.auto_awesome,
+                                            size: 18),
+                                    label: Text(
+                                        _isAILoading ? 'AI识别中...' : 'AI智能识别'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF6366F1),
+                                      side: const BorderSide(
+                                          color: Color(0xFF6366F1)),
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 12),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
+                              ],
                             ),
+                          ),
+                          // 解析结果预览
+                          if (_parsedTask != null) ...[
+                            const SizedBox(height: 16),
+                            _buildParsedPreview(),
                           ],
-                        ),
+                        ],
                       ],
                     ),
                   ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Text(
+                        _selectedDueTime == null
+                            ? (_isRecurring ? '请设置首次截止时间' : '无日期 · 存入收集箱，不提醒')
+                            : '${_isRecurring ? repeatLabels[_recurringRule] : "单次"} · ${_selectedReminderMinutes == null ? "不提醒" : "提前 $_selectedReminderMinutes 分钟提醒"}',
+                        style: Theme.of(context).textTheme.bodySmall),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            child: const Text('取消'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: [
+                                  AppTheme.primaryColor,
+                                  AppTheme.primaryColor.withValues(alpha: 0.8),
+                                ],
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: AppTheme.primaryColor
+                                      .withValues(alpha: 0.3),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: ElevatedButton.icon(
+                              onPressed: _isCreating ? null : _createTask,
+                              icon: const Icon(Icons.add_task, size: 18),
+                              label: Text(
+                                  _selectedDueTime == null && !_isRecurring
+                                      ? '存入收集箱'
+                                      : '创建任务'),
+                              style: ElevatedButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 16),
+                                backgroundColor: Colors.transparent,
+                                shadowColor: Colors.transparent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ]),
                 ),
               ],
             ),
@@ -1071,8 +1023,8 @@ class _QuickAddModalState extends State<QuickAddModal> {
               keyboardType: TextInputType.number,
               decoration: InputDecoration(
                 hintText: '请输入分钟数',
-                hintStyle:
-                    const TextStyle(fontSize: 13, color: AppTheme.textHintColor),
+                hintStyle: const TextStyle(
+                    fontSize: 13, color: AppTheme.textHintColor),
                 isDense: true,
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1354,8 +1306,7 @@ class _QuickAddModalState extends State<QuickAddModal> {
         }
         // 实时把识别内容追加到已有输入后面
         setState(() {
-          _controller.text =
-              baseText.isEmpty ? text : '$baseText $text'.trim();
+          _controller.text = baseText.isEmpty ? text : '$baseText $text'.trim();
           _controller.selection = TextSelection.fromPosition(
             TextPosition(offset: _controller.text.length),
           );
@@ -1777,7 +1728,8 @@ class _QuickAddModalState extends State<QuickAddModal> {
               : const Color(0xFF8B5CF6).withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: const Color(0xFF8B5CF6).withValues(alpha: isSelected ? 1 : 0.3),
+            color:
+                const Color(0xFF8B5CF6).withValues(alpha: isSelected ? 1 : 0.3),
           ),
         ),
         child: Text(

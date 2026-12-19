@@ -318,9 +318,64 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  Future<void> _showReminderCheck() async {
+    await _refreshReminderPermissionState();
+    if (!mounted) return;
+    final checks = {
+      '后台服务运行中': _isReminderServiceRunning,
+      '通知权限': _notificationsEnabled,
+      '精确闹钟权限': _canScheduleExactAlarms,
+      '锁屏弹出权限': _hasFullScreenPermission,
+      '已豁免电池优化': !_isBatteryOptimized,
+    };
+    String feedback = '测试可能发声或振动，未通过的项目可在设置页处理。';
+    await showDialog<void>(context: context, builder: (context) =>
+      StatefulBuilder(builder: (context, update) {
+        Future<void> test(String mode) async {
+          const channel = MethodChannel('com.smarttask.smart_task_assistant/reminder');
+          try {
+            await channel.invokeMethod<bool>('testReminder', mode);
+            if (!context.mounted) return;
+            update(() => feedback = mode == 'background'
+              ? '请返回桌面，约 1 分钟后检查测试通知和振动。'
+              : '已请求测试，请确认手机实际发声或振动。');
+          } catch (_) {
+            if (context.mounted) update(() => feedback = '测试启动失败，请检查权限和系统设置。');
+          }
+        }
+        return AlertDialog(
+          title: const Text('提醒自检'),
+          content: SingleChildScrollView(child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final entry in checks.entries)
+                ListTile(contentPadding: EdgeInsets.zero, dense: true,
+                  title: Text(entry.key), trailing: _buildPermissionStatusTrailing(entry.value)),
+              Text(feedback),
+              Wrap(spacing: 8, children: [
+                OutlinedButton(onPressed: () => test('vibration'), child: const Text('测试振动')),
+                OutlinedButton(onPressed: () => test('sound'), child: const Text('测试铃声')),
+                FilledButton(
+                  onPressed: _notificationsEnabled && _canScheduleExactAlarms
+                      ? () => test('background') : null,
+                  child: const Text('1 分钟后测试后台通知')),
+              ]),
+            ])),
+          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
+        );
+      }));
+  }
+
   Widget _buildReminderServiceSettings(BuildContext context) {
     return Column(
       children: [
+        if (Platform.isAndroid)
+          _buildListTile(
+            icon: Icons.health_and_safety_outlined,
+            title: '提醒自检',
+            subtitle: '检查权限，测试振动、铃声和后台通知',
+            onTap: _showReminderCheck,
+          ),
         _buildListTile(
           icon: Icons.alarm_outlined,
           title: '后台提醒服务',
